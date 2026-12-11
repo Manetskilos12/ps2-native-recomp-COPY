@@ -29,7 +29,7 @@ BASE = 0x01B00000
 GROUP = 0x11
 SECTOR = 2048
 PAL_HASH = 'ea6422ddfd803836701a38ae3cc8cc6420a70363'  # the first file of the PAL disc (audit_overlays.py)
-MARK = '# ffx_overlays.py: battle effect entry points'
+OLD_MARK = '# ffx_overlays.py: battle effect entry points'  # the first version wrote it; port.sh cannot read it
 
 
 def decode(b):
@@ -177,24 +177,23 @@ def main():
         lines.append(' '.join('%s:%x' % (name, o) for o in offsets))
     if not seen:
         sys.exit('No battle effect code found on the disc.')
-    # entries.txt: our block replaces the one an earlier run wrote, the rest of the file stays as it is
+    # entries.txt: our tokens (01B00000_ffx...:offset) replace the ones an earlier run wrote, the rest of the file stays as it
+    # is. No comment line: port.sh's exploring step reads every word of the file as an entry point.
     entries = os.path.join(game, 'entries.txt')
     old = open(entries).read().split('\n') if os.path.isfile(entries) else []
+    ours = '%08X_ffx' % BASE
     keep = []
-    skipping = False
     for line in old:
-        if line == MARK:
-            skipping = True
+        if line.strip() == OLD_MARK:
+            continue  # written by the first version of this script
+        words = line.split()
+        if words and all(w.startswith(ours) for w in words):
             continue
-        if skipping and (line.startswith('%08X_ffx' % BASE) or not line.strip()):
-            continue
-        skipping = False
-        keep.append(line)
+        keep.append(' '.join(w for w in words if not w.startswith(ours)) if any(w.startswith(ours) for w in words) else line)
     while keep and not keep[-1].strip():
         keep.pop()
-    text = '\n'.join(keep + ([''] if keep else []) + [MARK] + lines) + '\n'
     with open(entries, 'w') as out:
-        out.write(text)
+        out.write('\n'.join(keep + lines) + '\n')
     print('%d battle effect overlays in %s (%d new or changed, %d duplicates left out), %d entry points in %s' %
           (len(seen), folder, written, same, total, entries))
     print('Now press Build in the app: it translates them all (this build takes longer than usual), then Play.')
