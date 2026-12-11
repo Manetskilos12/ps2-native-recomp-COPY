@@ -14,7 +14,10 @@ namespace quickmenu {
 
 enum class Command {
     none, resume, save, load, look, scale, sharp_2d, overscan, fullscreen, keys, quit,
+    window_mode,   // Window: < Windowed | Borderless | Full screen > (left and right; Enter goes forward)
+    controls,      // Controls: < Keyboard + controller | Keyboard only | Controller only >
     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
+    change_pad,    // the main menu's entry that opens the controller buttons page (the same page, for the game controller)
     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
     key_defaults   // keys page: put back the default keys (asked once, like Quit)
 };
@@ -29,6 +32,8 @@ struct Values {
     bool sharp_locked = false;  // PS2_SHARP_2D is set
     int overscan = 0;           // overscan crop preset (0 off, 1 3%, 2 5%, 3 7%, 4 10%)
     bool fullscreen = false;
+    int window_mode = 0;    // keymap::kWindowed, kBorderless, kFullscreen
+    int controls = 0;       // keymap::kControlsBoth, kControlsKeyboard, kControlsController
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
         std::string label, keys;
@@ -54,7 +59,8 @@ public:
     bool quit_armed() const { return quit_armed_; }
     bool select_at(int x, int y);
     // --- the keys page (Change keys): the same panel, one line per button ---
-    bool on_keys_page() const { return page_ == Page::keys; }
+    bool on_keys_page() const { return page_ == Page::keys || page_ == Page::pad; }  // either list page (keys or controller buttons)
+    bool on_pad_page() const { return page_ == Page::pad; }                          // the controller buttons page
     void set_key_rows(int count) { key_rows_ = count; }  // how many lines the page has (the window knows)
     bool capturing() const { return capturing_; }        // a line waits for the next key or mouse button
     int key_row() const { return selected_; }            // the highlighted line (a button of the controller, in the order of keys.ini)
@@ -68,7 +74,7 @@ private:
     bool open_ = false;
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
-    enum class Page { main, keys } page_ = Page::main;
+    enum class Page { main, keys, pad } page_ = Page::main;
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown
     int key_rows_ = 0, top_ = 0;  // keys page: number of lines, first line shown
     int keys_shown_ = 0;       // lines the last drawing showed

@@ -65,21 +65,6 @@ enum Button : std::uint16_t {
     kTriangle = 1u << 12, kCircle = 1u << 13, kCross = 1u << 14, kSquare = 1u << 15,
 };
 
-struct PadBinding {
-    SDL_GameControllerButton button;
-    std::uint16_t mask;
-};
-
-constexpr PadBinding kPadButtons[] = {
-    {SDL_CONTROLLER_BUTTON_A, kCross},          {SDL_CONTROLLER_BUTTON_B, kCircle},
-    {SDL_CONTROLLER_BUTTON_X, kSquare},         {SDL_CONTROLLER_BUTTON_Y, kTriangle},
-    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, kL1},  {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, kR1},
-    {SDL_CONTROLLER_BUTTON_LEFTSTICK, kL3},     {SDL_CONTROLLER_BUTTON_RIGHTSTICK, kR3},
-    {SDL_CONTROLLER_BUTTON_BACK, kSelect},      {SDL_CONTROLLER_BUTTON_START, kStart},
-    {SDL_CONTROLLER_BUTTON_DPAD_UP, kUp},       {SDL_CONTROLLER_BUTTON_DPAD_DOWN, kDown},
-    {SDL_CONTROLLER_BUTTON_DPAD_LEFT, kLeft},   {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, kRight},
-};
-
 SDL_Window *g_window = nullptr;
 #ifdef __APPLE__
 SDL_MetalView g_metal_view = nullptr;
@@ -776,16 +761,27 @@ void poll_port(int port) {
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
-    if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
+    // Controls (the quick menu, keys.ini 'controls'): port 1 takes the keyboard, the first controller, or both
+    if (port == 0 && g_keys.controls != keymap::kControlsController) read_keyboard(pressed, lx, ly, rx, ry);
+    if (port == 0 && g_keys.controls == keymap::kControlsKeyboard) pad = nullptr;
     if (pad) {
-        for (const PadBinding &b : kPadButtons)
-            if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;
+        // the controller's layout (keys.ini 'pad_...' lines, the quick menu's "Change controller buttons"): for every button of the
+        // console's, the controller's button or trigger that presses it. Select is held back below.
+        const auto held = [&](int input) {
+            if (input == keymap::kPadLeftTrigger) return SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 2000;
+            if (input == keymap::kPadRightTrigger) return SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 2000;
+            return input >= 0 && input < SDL_CONTROLLER_BUTTON_MAX && SDL_GameControllerGetButton(pad, static_cast<SDL_GameControllerButton>(input)) != 0;
+        };
+        static constexpr std::uint16_t kMasks[keymap::PadButtonCount] = {kCross, kCircle, kSquare, kTriangle, kL1, kR1, kL2, kR2, kL3, kR3, kStart, kSelect,
+                                                                          kUp,    kDown,   kLeft,   kRight};
+        for (int b = 0; b < keymap::PadButtonCount; ++b)
+            if (b != keymap::PadSelect && b != keymap::PadL2 && b != keymap::PadR2 && held(g_keys.pad[b])) pressed |= kMasks[b];
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
         static Uint32 select_since[2] = {}, select_tap_until[2] = {};
         static bool select_combo[2] = {};
-        const bool sel = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK), st = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START);
+        const bool sel = held(g_keys.pad[keymap::PadSelect]), st = held(g_keys.pad[keymap::PadStart]);
         const Uint32 now = SDL_GetTicks();
         bool select_to_game = false;
         if (sel) {
@@ -799,14 +795,20 @@ void poll_port(int port) {
         }
         if (select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0) pressed |= kSelect;
         if (sel && st) pressed &= ~kStart;
-        const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
-            const int v = SDL_GameControllerGetAxis(pad, a);
-            if (v <= 2000 || (pressed & bit)) return;
-            pressed |= bit;
-            pressure = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
+        // L2 and R2: on a trigger they press as far as it is pulled, on a button all the way
+        const auto trigger = [&](int input, std::uint16_t bit, std::uint8_t &pressure) {
+            if (pressed & bit) return;
+            if (input == keymap::kPadLeftTrigger || input == keymap::kPadRightTrigger) {
+                const int v = SDL_GameControllerGetAxis(pad, input == keymap::kPadLeftTrigger ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+                if (v <= 2000) return;
+                pressed |= bit;
+                pressure = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
+            } else if (held(input)) {
+                pressed |= bit;
+            }
         };
-        trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
-        trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
+        trigger(g_keys.pad[keymap::PadL2], kL2, l2);
+        trigger(g_keys.pad[keymap::PadR2], kR2, r2);
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
@@ -881,10 +883,32 @@ void cycle_look(int step = 1) {
 
 // --- the quick menu ---
 
-void toggle_fullscreen() {
-    const bool full = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
-    SDL_SetWindowFullscreen(g_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+// The window (the quick menu's Window entry, keys.ini 'window'): a window with a frame, a borderless one that covers the screen
+// (SDL's desktop full screen: the screen keeps its mode, switching is instant), or the screen to the game alone (exclusive, in the
+// screen's own mode). The Windows taskbar and alt-tab work in all three.
+int current_window_mode() {
+    const Uint32 flags = SDL_GetWindowFlags(g_window);
+    if ((flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP) return keymap::kBorderless;
+    if (flags & SDL_WINDOW_FULLSCREEN) return keymap::kFullscreen;
+    return keymap::kWindowed;
 }
+
+void apply_window_mode(int mode) {
+    if (!g_window) return;
+    if (mode == keymap::kFullscreen) {
+        SDL_DisplayMode desktop{};
+        if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(g_window), &desktop) == 0) SDL_SetWindowDisplayMode(g_window, &desktop);
+    }
+    const Uint32 want = mode == keymap::kBorderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : mode == keymap::kFullscreen ? SDL_WINDOW_FULLSCREEN : 0u;
+    if (SDL_SetWindowFullscreen(g_window, want) != 0) {
+        std::fprintf(stderr, "[window] cannot switch to %s: %s\n", keymap::window_mode_word(mode), SDL_GetError());
+        return;
+    }
+    std::fprintf(stderr, "[window] %s\n", keymap::window_mode_word(mode));
+}
+
+// F11: windowed and borderless (or back from full screen to windowed). Not written to keys.ini: the Window entry is the setting.
+void toggle_fullscreen() { apply_window_mode(current_window_mode() == keymap::kWindowed ? keymap::kBorderless : keymap::kWindowed); }
 
 void window_pixels(int &w, int &h) {
     w = h = 0;
@@ -916,7 +940,12 @@ void menu_paint(bool show_again = true) {
         v.sharp_locked = g_sharp_locked;
         v.overscan = g_overscan;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
-        if (g_menu.on_keys_page()) {
+        v.window_mode = current_window_mode();
+        v.controls = g_keys.controls;
+        if (g_menu.on_pad_page()) {
+            for (int b = 0; b < keymap::PadButtonCount; ++b) v.key_rows.push_back({keymap::pad_button_label(b), keymap::pad_text(g_keys, b)});
+            v.key_note = g_key_note;
+        } else if (g_menu.on_keys_page()) {
             for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
@@ -1021,6 +1050,61 @@ void write_key_lines(const std::vector<int> &actions) {
         "new keys");
 }
 
+void write_pad_lines(const std::vector<int> &buttons) {
+    if (buttons.empty()) return;
+    rewrite_keys_file(
+        [&](const std::string &text) {
+            std::string out = text;
+            for (int b : buttons) out = keymap::with_pad(out, b, g_keys.pad[b]);
+            return out;
+        },
+        "new controller buttons");
+}
+
+// the controller buttons page's first message: which controller the page is about
+std::string pad_page_note() {
+    if (!g_pads[0]) return "No controller found: plug one in (USB or Bluetooth), then press Enter on a line.";
+    std::string note = std::string("Controller: ") + or_unknown(SDL_GameControllerName(g_pads[0])) + " (" + pad_kind(g_pads[0]) + ")";
+    if (g_keys.controls == keymap::kControlsKeyboard) note += ", off: Controls is Keyboard only";
+    return note;
+}
+
+// the controller buttons page waits for a button: the next button or trigger of any controller is the highlighted line's.
+// Esc (keyboard) cancels. Always true for input events (nothing reaches the game).
+bool capture_pad_event(const SDL_Event &e) {
+    int input = keymap::kPadNone - 1;
+    switch (e.type) {
+    case SDL_KEYDOWN:
+        if (!e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+            g_menu.stop_capture();
+            g_key_note = "Nothing changed.";
+            menu_paint();
+        }
+        return true;
+    case SDL_CONTROLLERBUTTONDOWN:
+        if (e.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE) return true;  // the Guide button belongs to the menu
+        input = e.cbutton.button;
+        break;
+    case SDL_CONTROLLERAXISMOTION:
+        if (e.caxis.value < 16000) return true;  // a trigger pulled more than half way
+        if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) input = keymap::kPadLeftTrigger;
+        else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) input = keymap::kPadRightTrigger;
+        else return true;
+        break;
+    case SDL_KEYUP: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: case SDL_MOUSEWHEEL: case SDL_CONTROLLERBUTTONUP: return true;
+    default: return false;
+    }
+    std::vector<int> changed;
+    std::string message;
+    keymap::assign_pad(g_keys, g_menu.key_row(), input, changed, message);
+    g_menu.stop_capture();
+    g_key_note = message;
+    write_pad_lines(changed);
+    std::fprintf(stderr, "[menu] controller: %s\n", message.c_str());
+    menu_paint();
+    return true;
+}
+
 // the key card's and the menu's idea of a mouse button
 int mouse_input(Uint8 button) {
     switch (button) {
@@ -1036,6 +1120,7 @@ int mouse_input(Uint8 button) {
 // The keys page waits for a key: the next key or mouse button (wheel too) is the highlighted button's new key. Esc or a controller button
 // cancels. Always true for the events that belong to input (nothing reaches the game).
 bool capture_event(const SDL_Event &e) {
+    if (g_menu.on_pad_page()) return capture_pad_event(e);
     int input = 0;
     switch (e.type) {
     case SDL_KEYDOWN:
@@ -1119,10 +1204,34 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     }
     case Command::fullscreen: toggle_fullscreen(); break;
+    case Command::window_mode: {
+        const int mode = (current_window_mode() + step + keymap::kWindowModeCount) % keymap::kWindowModeCount;
+        apply_window_mode(mode);
+        g_keys.window_mode = mode;
+        rewrite_keys_file([mode](const std::string &t) { return keymap::with_window_mode(t, mode); }, "window setting");
+        set_notice(std::string("Window: ") + keymap::window_mode_label(mode));
+        break;
+    }
+    case Command::controls: {
+        g_keys.controls = (g_keys.controls + step + keymap::kControlsCount) % keymap::kControlsCount;
+        const int controls = g_keys.controls;
+        rewrite_keys_file([controls](const std::string &t) { return keymap::with_controls(t, controls); }, "controls setting");
+        set_notice(std::string("Controls: ") + keymap::controls_label(controls));
+        std::fprintf(stderr, "[menu] controls: %s\n", keymap::controls_word(controls));
+        break;
+    }
+    case Command::change_pad: g_key_note = pad_page_note(); break;  // (the menu has switched to its controller buttons page)
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
     case Command::key_defaults: {
         std::vector<int> changed;
+        if (g_menu.on_pad_page()) {
+            keymap::restore_default_pad(g_keys, changed);
+            write_pad_lines(changed);
+            g_key_note = changed.empty() ? "These are the default buttons already." : "The default buttons are back.";
+            std::fprintf(stderr, "[menu] the default controller buttons are back (%zu changed)\n", changed.size());
+            break;
+        }
         keymap::restore_default_inputs(g_keys, changed);
         write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
@@ -1921,6 +2030,7 @@ bool open_window(bool fullscreen) {
     }
     SDL_ShowWindow(g_window);
     SDL_RaiseWindow(g_window);
+    if (!fullscreen && g_keys.window_mode > keymap::kWindowed) apply_window_mode(g_keys.window_mode);
 #ifdef _WIN32
     SDL_SysWMinfo wm_info;
     SDL_VERSION(&wm_info.version);

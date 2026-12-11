@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
+#include <utility>
 
 namespace keymap {
 namespace {
@@ -116,6 +118,38 @@ bool lookup(const std::string &text, int &input) {
     return true;
 }
 
+// the words of the controller lines in keys.ini ('pad_cross = a'), in the order of PadButton
+constexpr const char *kPadWords[PadButtonCount] = {"cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2", "l3", "r3", "start", "select",
+                                                    "dpad_up", "dpad_down", "dpad_left", "dpad_right"};
+
+// a controller input as keys.ini writes it: SDL's own name of the button ("a", "leftshoulder", "dpup"), "lefttrigger", "righttrigger" or "none"
+std::string pad_word(int input) {
+    if (input == kPadLeftTrigger) return "lefttrigger";
+    if (input == kPadRightTrigger) return "righttrigger";
+    if (input >= 0 && input < SDL_CONTROLLER_BUTTON_MAX)
+        if (const char *name = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(input))) return name;
+    return "none";
+}
+
+bool pad_lookup(const std::string &text, int &input) {
+    const std::string v = squash(text);
+    if (v == "none" || v.empty()) return input = kPadNone, true;
+    if (v == "lefttrigger" || v == "lt" || v == "l2") return input = kPadLeftTrigger, true;
+    if (v == "righttrigger" || v == "rt" || v == "r2") return input = kPadRightTrigger, true;
+    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; ++b)
+        if (const char *name = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(b)); name && v == squash(name)) return input = b, true;
+    // the console's names for the face and shoulder buttons, as on a DualShock
+    static const std::pair<const char *, int> kPlayStation[] = {
+        {"cross", SDL_CONTROLLER_BUTTON_A}, {"circle", SDL_CONTROLLER_BUTTON_B}, {"square", SDL_CONTROLLER_BUTTON_X}, {"triangle", SDL_CONTROLLER_BUTTON_Y},
+        {"l1", SDL_CONTROLLER_BUTTON_LEFTSHOULDER}, {"r1", SDL_CONTROLLER_BUTTON_RIGHTSHOULDER}, {"lb", SDL_CONTROLLER_BUTTON_LEFTSHOULDER},
+        {"rb", SDL_CONTROLLER_BUTTON_RIGHTSHOULDER}, {"l3", SDL_CONTROLLER_BUTTON_LEFTSTICK}, {"r3", SDL_CONTROLLER_BUTTON_RIGHTSTICK},
+        {"options", SDL_CONTROLLER_BUTTON_START}, {"share", SDL_CONTROLLER_BUTTON_BACK}, {"select", SDL_CONTROLLER_BUTTON_BACK},
+        {"touchpad", SDL_CONTROLLER_BUTTON_TOUCHPAD}};
+    for (const auto &[name, b] : kPlayStation)
+        if (v == name) return input = b, true;
+    return false;
+}
+
 }  // namespace
 
 const char *action_name(int action) { return kInfo[action].name; }
@@ -168,6 +202,54 @@ const char *sharp_2d_word(int sharp) {
 
 std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
 
+const char *window_mode_word(int mode) {
+    static const char *const kWords[kWindowModeCount] = {"windowed", "borderless", "fullscreen"};
+    return kWords[mode >= 0 && mode < kWindowModeCount ? mode : 0];
+}
+const char *window_mode_label(int mode) {
+    static const char *const kLabels[kWindowModeCount] = {"Windowed", "Borderless", "Full screen"};
+    return kLabels[mode >= 0 && mode < kWindowModeCount ? mode : 0];
+}
+const char *controls_word(int controls) {
+    static const char *const kWords[kControlsCount] = {"both", "keyboard", "controller"};
+    return kWords[controls >= 0 && controls < kControlsCount ? controls : 0];
+}
+const char *controls_label(int controls) {
+    static const char *const kLabels[kControlsCount] = {"Keyboard + controller", "Keyboard only", "Controller only"};
+    return kLabels[controls >= 0 && controls < kControlsCount ? controls : 0];
+}
+
+const char *pad_button_label(int button) {
+    static const char *const kLabels[PadButtonCount] = {"Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select",
+                                                       "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right"};
+    return button >= 0 && button < PadButtonCount ? kLabels[button] : "?";
+}
+
+std::string pad_input_name(int input) {
+    switch (input) {
+    case kPadNone: return "none";
+    case kPadLeftTrigger: return "LT / L2";
+    case kPadRightTrigger: return "RT / R2";
+    case SDL_CONTROLLER_BUTTON_A: return "A / Cross (bottom)";
+    case SDL_CONTROLLER_BUTTON_B: return "B / Circle (right)";
+    case SDL_CONTROLLER_BUTTON_X: return "X / Square (left)";
+    case SDL_CONTROLLER_BUTTON_Y: return "Y / Triangle (top)";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return "LB / L1";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "RB / R1";
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "Left stick press / L3";
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return "Right stick press / R3";
+    case SDL_CONTROLLER_BUTTON_BACK: return "Back / Share";
+    case SDL_CONTROLLER_BUTTON_START: return "Start / Options";
+    case SDL_CONTROLLER_BUTTON_GUIDE: return "Guide / PS";
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return "D-pad Up";
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "D-pad Down";
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "D-pad Left";
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return "D-pad Right";
+    case SDL_CONTROLLER_BUTTON_TOUCHPAD: return "Touchpad";
+    default: return pad_word(input);
+    }
+}
+
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
@@ -194,6 +276,12 @@ Config defaults() {
     set(Rage, {SDL_SCANCODE_V});
     set(Help, {});  // H used to be the key card; it was easy to hit by mistake, F1 opens the quick menu now
     set(Menu, {});
+    // the controller as the console's: the bottom face button is Cross, the triggers are L2 and R2
+    const int pad[PadButtonCount] = {SDL_CONTROLLER_BUTTON_A,         SDL_CONTROLLER_BUTTON_B,         SDL_CONTROLLER_BUTTON_X,         SDL_CONTROLLER_BUTTON_Y,
+                                     SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, kPadLeftTrigger,      kPadRightTrigger,
+                                     SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK, SDL_CONTROLLER_BUTTON_START,   SDL_CONTROLLER_BUTTON_BACK,
+                                     SDL_CONTROLLER_BUTTON_DPAD_UP,   SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT};
+    std::copy(std::begin(pad), std::end(pad), c.pad);
     return c;
 }
 
@@ -304,6 +392,37 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.mouse_speed = v;
             continue;
         }
+        if (name == "window") {
+            const std::string v = squash(value);
+            int found = -1;
+            for (int i = 0; i < kWindowModeCount; ++i)
+                if (v == squash(window_mode_word(i)) || v == squash(window_mode_label(i))) found = i;
+            if (v == "window" || v == "off") found = kWindowed;
+            if (found < 0) bad("window is windowed, borderless or fullscreen, ignored");
+            else config.window_mode = found;
+            continue;
+        }
+        if (name == "controls") {
+            const std::string v = squash(value);
+            int found = -1;
+            for (int i = 0; i < kControlsCount; ++i)
+                if (v == squash(controls_word(i))) found = i;
+            if (v == "pad" || v == "gamepad") found = kControlsController;
+            if (found < 0) bad("controls is both, keyboard or controller, ignored");
+            else config.controls = found;
+            continue;
+        }
+        if (name.compare(0, 3, "pad") == 0 && name.size() > 3) {
+            int button = -1;
+            for (int b = 0; b < PadButtonCount; ++b)
+                if (name == "pad" + squash(kPadWords[b])) button = b;
+            int input = kPadNone - 1;
+            if (!pad_lookup(value, input)) input = kPadNone - 1;
+            if (button < 0) bad("unknown controller button '" + trim(line.substr(0, eq)) + "', ignored");
+            else if (input < kPadNone) bad("'" + value + "' is not a controller button (a, b, x, y, leftshoulder, rightshoulder, lefttrigger, righttrigger, leftstick, rightstick, start, back, dpup, dpdown, dpleft, dpright, none), ignored");
+            else config.pad[button] = input;
+            continue;
+        }
         auto it = actions.find(name_with_underscore);
         if (it == actions.end()) it = actions.find(name);
         if (it == actions.end()) {
@@ -398,7 +517,21 @@ std::string default_file_text() {
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line. When the log's last [pace] line says the game\n"
         "# copies its pictures into one buffer, write 'copy' after the number (pace = 30 copy).\n"
-        "# pace = 30\n";
+        "# pace = 30\n"
+        "\n# The window: windowed, borderless (a window without a frame that fills the screen) or fullscreen (the screen to the game\n"
+        "# alone). Used when the game starts; the quick menu (F1) writes it here. F11 switches between windowed and borderless.\n"
+        "# window = windowed\n"
+        "\n# What works controller port 1: both (the keyboard and the first game controller), keyboard or controller. The quick\n"
+        "# menu (F1) writes it here. A second game controller is always player 2.\n"
+        "# controls = both\n"
+        "\n# The game controller's buttons: which button of your controller (an Xbox or PlayStation one, by place) presses which\n"
+        "# button of the console's. a b x y are the face buttons by place (a is the bottom one: Cross on a DualShock), then\n"
+        "# leftshoulder rightshoulder lefttrigger righttrigger leftstick rightstick start back dpup dpdown dpleft dpright touchpad,\n"
+        "# or none. The quick menu's \"Change controller buttons\" writes these lines.\n";
+    for (int b = 0; b < PadButtonCount; ++b) {
+        const std::string name = std::string("pad_") + kPadWords[b];
+        t += "# " + name + std::string(16 - std::min<std::size_t>(15, name.size()), ' ') + "= " + pad_word(c.pad[b]) + "\n";
+    }
     return t;
 }
 
@@ -508,5 +641,53 @@ void restore_default_inputs(Config &config, std::vector<int> &changed) {
         changed.push_back(a);
     }
 }
+
+std::string with_window_mode(const std::string &file_text, int mode) {
+    return with_line(file_text, "window", std::string("window = ") + window_mode_word(mode));
+}
+
+std::string with_controls(const std::string &file_text, int controls) {
+    return with_line(file_text, "controls", std::string("controls = ") + controls_word(controls));
+}
+
+std::string pad_text(const Config &config, int button) {
+    return button >= 0 && button < PadButtonCount ? pad_input_name(config.pad[button]) : "none";
+}
+
+std::string with_pad(const std::string &file_text, int button, int input) {
+    const std::string name = std::string("pad_") + kPadWords[button];
+    return with_line(file_text, squash(name), name + std::string(16 - std::min<std::size_t>(15, name.size()), ' ') + "= " + pad_word(input));
+}
+
+void assign_pad(Config &config, int button, int input, std::vector<int> &changed, std::string &message) {
+    changed.clear();
+    if (button < 0 || button >= PadButtonCount) return;
+    const int old = config.pad[button];
+    if (old == input) {
+        message = std::string(pad_button_label(button)) + " already is " + pad_input_name(input) + ".";
+        return;
+    }
+    config.pad[button] = input;
+    changed.push_back(button);
+    message = std::string(pad_button_label(button)) + " is now " + pad_input_name(input) + ".";
+    for (int other = 0; other < PadButtonCount; ++other) {
+        if (other == button || config.pad[other] != input) continue;
+        config.pad[other] = old;  // swaps
+        changed.push_back(other);
+        message += std::string(" ") + pad_button_label(other) + " got " + pad_input_name(old) + ".";
+    }
+}
+
+void restore_default_pad(Config &config, std::vector<int> &changed) {
+    changed.clear();
+    const Config d = defaults();
+    for (int b = 0; b < PadButtonCount; ++b) {
+        if (config.pad[b] == d.pad[b]) continue;
+        config.pad[b] = d.pad[b];
+        changed.push_back(b);
+    }
+}
+
+static_assert(PadButtonCount == sizeof(Config{}.pad) / sizeof(int), "Config::pad holds one input per PadButton");
 
 }  // namespace keymap

@@ -37,7 +37,38 @@ struct Config {
     int scale = 0;             // the inner resolution (1 to 4 times the console's) used at the next start, 0 when the file has no 'scale' line
     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
+    int window_mode = -1;      // the window (kWindowed, kBorderless, kFullscreen) at the next start, -1 when the file has no 'window' line
+    int controls = 0;          // what drives controller port 1: kControlsBoth, kControlsKeyboard or kControlsController
+    int pad[16];               // the game controller's layout: for every PadButton, the controller input (kPadNone, an SDL button, kPadLeftTrigger, kPadRightTrigger)
 };
+
+// --- the window and the controls (the quick menu's Window and Controls entries, keys.ini 'window' and 'controls') ---
+constexpr int kWindowed = 0, kBorderless = 1, kFullscreen = 2, kWindowModeCount = 3;
+const char *window_mode_word(int mode);  // "windowed", "borderless", "fullscreen" (as in keys.ini)
+const char *window_mode_label(int mode); // "Windowed", "Borderless", "Full screen" (the quick menu)
+std::string with_window_mode(const std::string &file_text, int mode);
+constexpr int kControlsBoth = 0, kControlsKeyboard = 1, kControlsController = 2, kControlsCount = 3;
+const char *controls_word(int controls);   // "both", "keyboard", "controller"
+const char *controls_label(int controls);  // "Keyboard + controller", "Keyboard only", "Controller only"
+std::string with_controls(const std::string &file_text, int controls);
+
+// --- the game controller's buttons (the quick menu's "Change controller buttons", keys.ini 'pad_...' lines) ---
+// The console's buttons a game controller presses, in the order of that page.
+enum PadButton {
+    PadCross, PadCircle, PadSquare, PadTriangle, PadL1, PadR1, PadL2, PadR2, PadL3, PadR3, PadStart, PadSelect,
+    PadUp, PadDown, PadLeft, PadRight,
+    PadButtonCount
+};
+// A controller input: an SDL_GameControllerButton (0 to 20), one of the two triggers, or none.
+constexpr int kPadNone = -1, kPadLeftTrigger = 100, kPadRightTrigger = 101;
+const char *pad_button_label(int button);   // "Cross", "L2", "D-pad Up"
+std::string pad_input_name(int input);       // "A / Cross (bottom)", "LT / L2", "none"
+std::string pad_text(const Config &config, int button);  // the input of that button, named
+std::string with_pad(const std::string &file_text, int button, int input);
+// Gives controller `input` to `button`; a button that already had it swaps (gets this button's old input). `changed` holds every
+// PadButton that is different now, `message` says what happened.
+void assign_pad(Config &config, int button, int input, std::vector<int> &changed, std::string &message);
+void restore_default_pad(Config &config, std::vector<int> &changed);
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
 constexpr int kLookCount = 6;

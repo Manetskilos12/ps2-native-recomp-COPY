@@ -107,11 +107,12 @@ constexpr const char *kFont[95] = {
     "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
 };
 
-constexpr int kEntries = 11;
-constexpr Command kCommands[kEntries] = {Command::resume,   Command::save,       Command::load, Command::look,        Command::scale,
-                                         Command::sharp_2d, Command::overscan,   Command::fullscreen, Command::keys, Command::change_keys, Command::quit};
+constexpr int kEntries = 13;
+constexpr Command kCommands[kEntries] = {Command::resume,   Command::save,     Command::load,        Command::look,     Command::scale,
+                                         Command::sharp_2d, Command::overscan, Command::window_mode, Command::controls, Command::keys,
+                                         Command::change_keys, Command::change_pad, Command::quit};
 // the program's key for the same thing, shown dim at the right end of the entry
-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "F11", "", "", ""};
+constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "F11", "", "", "", "", ""};
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 constexpr int kKeysPageChars = 58;
 
@@ -161,8 +162,17 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
         return std::string("Overscan crop:  < ") + kCrop[v.overscan >= 0 && v.overscan <= 4 ? v.overscan : 0] + " >";
     }
     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
+    case Command::window_mode: {
+        static const char *const kModes[] = {"Windowed", "Borderless", "Full screen"};
+        return std::string("Window:  < ") + kModes[v.window_mode >= 0 && v.window_mode <= 2 ? v.window_mode : 0] + " >";
+    }
+    case Command::controls: {
+        static const char *const kWho[] = {"Keyboard + controller", "Keyboard only", "Controller only"};
+        return std::string("Controls:  < ") + kWho[v.controls >= 0 && v.controls <= 2 ? v.controls : 0] + " >";
+    }
     case Command::keys: return "Show keys";
-    case Command::change_keys: return "Change keys";
+    case Command::change_keys: return "Change keyboard keys";
+    case Command::change_pad: return "Change controller buttons";
     case Command::quit: return quit_armed ? "Really quit?  Enter / Cross again" : "Quit the game";
     default: return "";
     }
@@ -170,7 +180,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
 
 }  // namespace
 
-int Menu::count() const { return page_ == Page::keys ? key_rows_ + 2 : kEntries; }
+int Menu::count() const { return on_keys_page() ? key_rows_ + 2 : kEntries; }
 
 void Menu::fit() {
     const int shown = std::min(key_rows_, kVisibleRows);
@@ -182,7 +192,7 @@ void Menu::fit() {
 }
 
 bool Menu::back() {
-    if (page_ != Page::keys) return false;
+    if (!on_keys_page()) return false;
     page_ = Page::main;
     selected_ = main_selected_;
     capturing_ = false;
@@ -205,11 +215,11 @@ void Menu::move(int delta) {
     defaults_armed_ = false;
     const int n = count();
     selected_ = (selected_ + delta % n + n) % n;
-    if (page_ == Page::keys) fit();
+    if (on_keys_page()) fit();
 }
 
 Command Menu::choose() {
-    if (page_ == Page::keys) {
+    if (on_keys_page()) {
         if (selected_ < key_rows_) {
             capturing_ = true;
             return Command::key_edit;
@@ -226,9 +236,9 @@ Command Menu::choose() {
         return Command::none;
     }
     const Command c = kCommands[selected_];
-    if (c == Command::change_keys) {
+    if (c == Command::change_keys || c == Command::change_pad) {
         main_selected_ = selected_;
-        page_ = Page::keys;
+        page_ = c == Command::change_pad ? Page::pad : Page::keys;
         selected_ = 0;
         top_ = 0;
         capturing_ = false;
@@ -242,13 +252,16 @@ Command Menu::choose() {
 }
 
 Command Menu::side() const {
-    if (page_ == Page::keys) return Command::none;
+    if (on_keys_page()) return Command::none;
     const Command c = kCommands[selected_];
-    return c == Command::look || c == Command::scale || c == Command::sharp_2d || c == Command::overscan || c == Command::fullscreen ? c : Command::none;
+    return c == Command::look || c == Command::scale || c == Command::sharp_2d || c == Command::overscan || c == Command::fullscreen ||
+                   c == Command::window_mode || c == Command::controls
+               ? c
+               : Command::none;
 }
 
 bool Menu::select_at(int x, int y) {
-    if (page_ == Page::keys) {
+    if (on_keys_page()) {
         if (capturing_ || entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
         int now = -1;
         if (y >= rows_y_ && y < rows_y_ + keys_shown_ * entry_h_) now = top_ + (y - rows_y_) / entry_h_;
@@ -266,8 +279,13 @@ bool Menu::select_at(int x, int y) {
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
-    static const std::string kTitleText = "Change keys - the game waits", kHint = "Enter / click: change a key     Esc / Circle: back",
-                             kFixed = "Not usable: F1 F2 F5 F8 F9 F11 (the program's)", kCapture = "Press a key or mouse button... (Esc: cancel)";
+    const bool pad_page = page_ == Page::pad;
+    const std::string kTitleText = pad_page ? "Change controller buttons - the game waits" : "Change keyboard keys - the game waits",
+                      kHint = pad_page ? "Enter / Cross: change a button     Esc / Circle: back" : "Enter / click: change a key     Esc / Circle: back",
+                      kFixed = pad_page ? "Select + Start or Guide always open this menu" : "Not usable: F1 F2 F5 F8 F9 F11 (the program's)",
+                      kCapture = pad_page ? "Press a controller button... (Esc: cancel)" : "Press a key or mouse button... (Esc: cancel)",
+                      kDefaults = pad_page ? "Put back the default buttons" : "Put back the default keys",
+                      kDefaultsAsk = pad_page ? "Really put back the default buttons?  Enter / Cross again" : "Really put back the default keys?  Enter / Cross again";
     key_rows_ = static_cast<int>(values.key_rows.size());
     fit();
     const int n = key_rows_, shown = std::min(n, kVisibleRows);
@@ -318,7 +336,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     }
     y += 3 * s;
     footer_y_ = out.y + y;
-    line(n, defaults_armed_ ? "Really put back the default keys?  Enter / Cross again" : "Put back the default keys", "");
+    line(n, defaults_armed_ ? kDefaultsAsk : kDefaults, "");
     line(n + 1, "Back", "");
     y += 5 * s;
     c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
@@ -331,7 +349,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
 }
 
 void Menu::draw(int window_width, int window_height, const Values &values, Picture &out) {
-    if (page_ == Page::keys) {
+    if (on_keys_page()) {
         draw_keys(window_width, window_height, values, out);
         return;
     }
